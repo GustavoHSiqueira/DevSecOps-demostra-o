@@ -1,0 +1,56 @@
+stages:
+  - build
+  - test
+  - security
+  - report
+
+build_job:
+  stage: build
+  image: node:20
+  script:
+    - npm ci
+    - mkdir -p reports
+  artifacts:
+    paths:
+      - node_modules/
+      - reports/
+
+test_job:
+  stage: test
+  image: node:20
+  script:
+    - npm test | tee reports/test-report.txt
+  artifacts:
+    paths:
+      - reports/
+
+npm_audit_job:
+  stage: security
+  image: node:20
+  script:
+    - npm audit --json > reports/npm-audit.json || true
+    - npm audit --audit-level=high || true
+  artifacts:
+    paths:
+      - reports/
+
+trivy_scan_job:
+  stage: security
+  image:
+    name: aquasec/trivy:latest
+    entrypoint: [""]
+  script:
+    - trivy fs --scanners vuln,secret --severity MEDIUM,HIGH,CRITICAL --format json -o reports/trivy-report.json . || true
+  artifacts:
+    paths:
+      - reports/
+
+report_job:
+  stage: report
+  image: alpine:latest
+  script:
+    - ls -la reports/
+  artifacts:
+    name: "relatorios-devsecops"
+    paths:
+      - reports/
