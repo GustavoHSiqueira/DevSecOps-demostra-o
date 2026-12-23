@@ -25,16 +25,27 @@ pipeline {
             }
         }
 
-        stage('4. Security Scan') {
+        stage('4. Security Scan (SAST & SCA)') {
             parallel {
+                stage('SAST - Semgrep') {
+                    steps {
+                        sh '''
+                          if command -v semgrep >/dev/null 2>&1; then
+                            semgrep --config auto --exclude node_modules --exclude reports --json -o reports/semgrep-report.json . || true
+                            semgrep --config auto --exclude node_modules --exclude reports . || true
+                          else
+                            echo "Semgrep nao instalado no agente Jenkins" > reports/semgrep-report.json
+                          fi
+                        '''
+                    }
+                }
                 stage('SCA - npm audit') {
                     steps {
-                        // Gera relatório JSON sem quebrar a pipeline caso encontre alertas
                         sh 'npm audit --json > reports/npm-audit.json || true'
                         sh 'npm audit --audit-level=high || true'
                     }
                 }
-                stage('Trivy - FS & Secrets Scan') {
+                stage('SCA & Secrets - Trivy') {
                     steps {
                         sh '''
                           if command -v trivy >/dev/null 2>&1; then
@@ -49,7 +60,34 @@ pipeline {
             }
         }
 
-        stage('5. Relatório') {
+        stage('5. DAST (Aplicação em Execução)') {
+            steps {
+                sh '''
+                  # Sobe a aplicacao em background
+                  PORT=3000 node app.js > reports/app-runtime.log 2>&1 &
+                  APP_PID=$!
+                  sleep 3
+
+                  echo "=== DAST: Verificacao de Headers de Seguranca ===" > reports/dast-report.txt
+                  curl -sI http://127.0.0.1:3000/health | tee -a reports/dast-report.txt
+                  echo "" >> reports/dast-report.txt
+                  echo "=== DAST: Teste de rota inexistente (404) ===" >> reports/dast-report.txt
+                  curl -s -o /dev/null -w "HTTP Status /rota-inexistente: %{http_code}\n" http://127.0.0.1:3000/rota-inexistente | tee -a reports/dast-report.txt
+
+                  # Se o OWASP ZAP CLI estiver instalado no container, executa scan dinamico
+                  if command -v zap-cli >/dev/null 2>&1; then
+                    zap-cli quick-scan http://127.0.0.1:3000 >> reports/dast-report.txt || true
+                  else
+                    echo "Nota: DAST executado via probe HTTP/headers (instale zap-cli ou use container zaproxy/zap-stable para scan completo)." >> reports/dast-report.txt
+                  fi
+
+                  # Encerra o servidor
+                  kill $APP_PID || true
+                '''
+            }
+        }
+
+        stage('6. Relatório') {
             steps {
                 archiveArtifacts artifacts: 'reports/*', fingerprint: true
             }
@@ -58,7 +96,7 @@ pipeline {
 
     post {
         always {
-            echo 'Execução concluída. Verifique a aba "Build Artifacts" para os relatórios de segurança.'
+            echo 'Execução concluída. Verifique a aba "Build Artifacts" para os relatórios de SAST, SCA e DAST.'
         }
     }
 }
